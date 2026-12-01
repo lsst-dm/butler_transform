@@ -25,7 +25,7 @@ module-root = "python"
 
 [tool.uv.sources]
 lsst-daf-butler = { git = "https://github.com/lsst/daf_butler" }
-lsst-pipe-base = { git = "https://github.com/lsst/pipe_base" }
+lsst-pipe-base = { git = "https://github.com/lsst/pipe_base", branch="tickets/DM-55322" }
 
 [dependency-groups]
 dev = [
