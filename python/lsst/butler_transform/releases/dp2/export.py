@@ -91,7 +91,7 @@ DATASET_TYPES = (
     "pretrainedModelPackage",
 )
 
-PROVENANCE_DATASET_TYPES = ("run_provenance",)
+PROVENANCE_DATASET_TYPE = "run_provenance"
 
 TOP_LEVEL_COLLECTION = "LSSTCam/runs/DRP/DP2"
 
@@ -125,7 +125,7 @@ async def _export_dp2_async(repo: str, output_path: Path) -> Path:
             butler_pool,
             output_directory=output_path,
             dataset_types=DATASET_TYPES,
-            provenance_dataset_types=PROVENANCE_DATASET_TYPES,
+            provenance_dataset_type=PROVENANCE_DATASET_TYPE,
             collections=[TOP_LEVEL_COLLECTION],
         )
         return output_path

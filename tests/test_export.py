@@ -31,6 +31,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from provenance_test_utils import STEP2A_RUNS, STEP2B_RUNS, STEP5_ATTEMPT2_RUNS, ingest_provenance_file
 from pyarrow.parquet import read_table
 
 from lsst.butler_transform.export.export_data_release import export_data_release
@@ -63,12 +64,10 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
         dt4 = DatasetType(
             "dt4", ["instrument", "detector"], "int", universe=butler.dimensions, isCalibration=True
         )
-        provenance_dt = DatasetType("run_provenance", [], "int", universe=butler.dimensions)
         butler.registry.registerDatasetType(dt1)
         butler.registry.registerDatasetType(dt2)
         butler.registry.registerDatasetType(dt3)
         butler.registry.registerDatasetType(dt4)
-        butler.registry.registerDatasetType(provenance_dt)
 
         ref1 = butler.put(1, "dt1", {"instrument": "LSSTCam", "visit": 2025120200439})
         # ref2 will be looked up only by the tagged collection, because its run collection "runs/def"
@@ -87,9 +86,21 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
         ref6 = butler.put(6, "dt4", {"instrument": "LSSTCam", "detector": 10}, run="runs/def")
         second_certification_timespan = Timespan.from_day_obs(20250101)
         butler.registry.certify("calib", [ref6], second_certification_timespan)
-        # Register provenance datasets for each run collection.
-        prov1 = butler.put(1, "run_provenance", dataId={}, run="runs/abc")
-        prov2 = butler.put(2, "run_provenance", dataId={}, run="runs/def")
+        # Set up runs that are not in any of the input collections, and can
+        # only be found by following provenance files.  runs/abc's provenance
+        # references the step2b runs, which leads to step2a's provenance and
+        # the step2a runs.  runs/def's provenance references the
+        # step5-attempt2 runs.
+        provenance_only_runs = STEP2A_RUNS | STEP2B_RUNS | STEP5_ATTEMPT2_RUNS
+        for run in provenance_only_runs:
+            butler.collections.register(run)
+        prov1 = ingest_provenance_file(butler, "step2b.qg", "runs/abc")
+        prov2 = ingest_provenance_file(butler, "step5-attempt2.qg", "runs/def")
+        prov_step2a = ingest_provenance_file(butler, "step2a.qg", "HSC/runs/RC2/step2a")
+        prov_step2b = ingest_provenance_file(butler, "step2b.qg", "HSC/runs/RC2/step2b")
+        prov_step5_attempt2 = ingest_provenance_file(
+            butler, "step5-attempt2.qg", "HSC/runs/RC2/step5-attempt2"
+        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir_path = Path(tmpdir)
@@ -101,7 +112,7 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
                     butler_pool,
                     tmpdir_path,
                     ["dt1", "d*2", "dt3", "dt4"],
-                    ["run_provenance"],
+                    "run_provenance",
                     ["top_level_chain"],
                 )
 
@@ -130,16 +141,21 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
             provenance_datasets = read_table(
                 tmpdir_path.joinpath("run_provenance.datasets.parquet")
             ).to_pylist()
-            provenance_datasets.sort(key=lambda row: row["run"])
-            self.assertEqual(len(provenance_datasets), 2)
-            self.assertEqual(provenance_datasets[0]["dataset_id"], prov1.id)
-            self.assertEqual(provenance_datasets[0]["run"], "runs/abc")
-            # The "prov2" dataset was not in a run referenced by the input
-            # collections directly -- there are datasets in "runs/def"
-            # referenced via a tagged collection, so this should get
-            # pulled in implicitly.
-            self.assertEqual(provenance_datasets[1]["dataset_id"], prov2.id)
-            self.assertEqual(provenance_datasets[1]["run"], "runs/def")
+            self.assertCountEqual(
+                [(row["run"], row["dataset_id"]) for row in provenance_datasets],
+                [
+                    ("runs/abc", prov1.id),
+                    # The "prov2" dataset was not in a run referenced by the
+                    # input collections directly -- there are datasets in
+                    # "runs/def" referenced via a tagged collection, so this
+                    # should get pulled in implicitly.
+                    ("runs/def", prov2.id),
+                    # These are only reachable by following provenance files.
+                    ("HSC/runs/RC2/step2a", prov_step2a.id),
+                    ("HSC/runs/RC2/step2b", prov_step2b.id),
+                    ("HSC/runs/RC2/step5-attempt2", prov_step5_attempt2.id),
+                ],
+            )
 
             dt1_datastore = read_table(tmpdir_path.joinpath("dt1.datastore.parquet")).to_pylist()
             dt1_datastore.sort(key=lambda row: row["path"])
@@ -208,7 +224,13 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(records[0]["region"].encode(), region)
 
             # Check export of collections.
-            collection_table = read_table(tmpdir_path.joinpath("collections.parquet")).to_pylist()
+            full_collection_table = read_table(tmpdir_path.joinpath("collections.parquet")).to_pylist()
+            provenance_runs = [c for c in full_collection_table if c["name"] in provenance_only_runs]
+            collection_table = [c for c in full_collection_table if c["name"] not in provenance_only_runs]
+            self.assertCountEqual([c["name"] for c in provenance_runs], provenance_only_runs)
+            for c in provenance_runs:
+                self.assertEqual(c["type"], 1)
+                self.assertEqual(c["children"], [])
             collection_table.sort(key=lambda c: c["name"])
             self.assertEqual(len(collection_table), 6)
             self.assertEqual(collection_table[0]["name"], "calib")
@@ -318,5 +340,6 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(import_butler.get(ref1), 1)
                 self.assertEqual(import_butler.get(ref2), 20)
                 self.assertEqual(import_butler.get(ref3), 3)
-                self.assertEqual(import_butler.get(prov1), 1)
-                self.assertEqual(import_butler.get(prov2), 2)
+                for ref in [prov1, prov2, prov_step2a, prov_step2b, prov_step5_attempt2]:
+                    self.assertEqual(import_butler.get_dataset(ref.id), ref)
+                    self.assertEqual(import_butler.getURI(ref), butler.getURI(ref))

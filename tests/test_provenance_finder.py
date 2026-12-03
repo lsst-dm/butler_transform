@@ -2,28 +2,14 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import call, patch
+
+from provenance_test_utils import STEP2A_RUNS, STEP2B_RUNS, STEP5_ATTEMPT2_RUNS, ingest_provenance_file
 
 from lsst.butler_transform.export._provenance_finder import ProvenanceFinder
 from lsst.butler_transform.utils.butler_thread_pool import ButlerThreadPool
-from lsst.daf.butler import Butler, CollectionType, DataCoordinate, DatasetRef, DatasetType, FileDataset
-from lsst.pipe.base.quantum_graph.formatter import ProvenanceFormatter
+from lsst.daf.butler import Butler, CollectionType
 from lsst.resources import ResourcePath
-
-PROVENANCE_DIR = Path(__file__).parent / "data" / "provenance"
-
-# The test provenance files were produced by the RC2 mock pipeline in
-# ci_middleware.  These are the runs referenced by the datasets in each file.
-STEP2A_RUNS = {
-    "HSC/runs/RC2/step2a",
-    "HSC/runs/RC2/step1",
-    "HSC/calib/unbounded",
-    "HSC/calib/versioned",
-    "skymaps",
-}
-STEP2B_RUNS = {"HSC/runs/RC2/step2b", "HSC/runs/RC2/step2a", "HSC/misc"}
-STEP5_ATTEMPT2_RUNS = {"HSC/runs/RC2/step5-attempt2", "HSC/runs/RC2/step5-attempt1"}
 
 
 class TestProvenanceFinder(unittest.IsolatedAsyncioTestCase):
@@ -42,10 +28,6 @@ class TestProvenanceFinder(unittest.IsolatedAsyncioTestCase):
             butler.collections.register("chain", CollectionType.CHAINED)
             butler.collections.redefine_chain("chain", ["HSC/runs/RC2/step2b"])
 
-            # Same definition used by pipe_base's ingest_graph.
-            dataset_type = DatasetType("run_provenance", butler.dimensions.empty, "ProvenanceQuantumGraph")
-            butler.registry.registerDatasetType(dataset_type)
-
             # Ingest each provenance file into the run that it describes, and
             # remember where it ended up in the repo.
             self.provenance_uris: dict[str, ResourcePath] = {}
@@ -54,13 +36,7 @@ class TestProvenanceFinder(unittest.IsolatedAsyncioTestCase):
                 ("step2b.qg", "HSC/runs/RC2/step2b"),
                 ("step5-attempt2.qg", "HSC/runs/RC2/step5-attempt2"),
             ]:
-                ref = DatasetRef(dataset_type, DataCoordinate.make_empty(butler.dimensions), run=run)
-                butler.ingest(
-                    FileDataset(
-                        refs=[ref], path=str(PROVENANCE_DIR / filename), formatter=ProvenanceFormatter
-                    ),
-                    transfer="copy",
-                )
+                ref = ingest_provenance_file(butler, filename, run)
                 self.provenance_uris[run] = butler.getURI(ref)
 
     async def test_recursive_search(self) -> None:

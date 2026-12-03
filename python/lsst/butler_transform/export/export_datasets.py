@@ -50,6 +50,7 @@ from lsst.daf.butler import (
 from ..parquet.datasets import DatasetAssociationParquetWriter, DatasetRefTable, DatasetsParquetWriter
 from ..utils.butler_pool import ButlerPool
 from ..utils.duckdb import DuckDbPool, write_duckdb_results_to_parquet
+from ._provenance_finder import ProvenanceFinder
 from .export_datastore import DatastoreExporter
 
 
@@ -80,7 +81,7 @@ class DatasetExporter:
     async def export(
         self,
         dataset_types: Iterable[str],
-        provenance_dataset_types: Iterable[str],
+        provenance_dataset_type: str,
         collections: Iterable[str],
     ) -> DatasetExportResult:
         """Export Butler dataset metadata.
@@ -90,8 +91,9 @@ class DatasetExporter:
         dataset_types
             Names of Butler dataset types to be exported.
         provenance_dataset_types
-            Names of Butler provenance dataset types, which will be exported
-            from all run collections found during the dataset search.
+            Names of Butler provenance dataset type (usually "run_provenance"),
+            which will be exported from all run collections found during the
+            dataset search.
         collections
             Names of Butler collections that will be searched for datasets to
             export.
@@ -111,33 +113,47 @@ class DatasetExporter:
             _resolve_collections, list(collections)
         )
 
-        context = _DatasetExportContext()
-        async with create_task_group() as tg:
-            for dt in resolved_dataset_types:
-                # For most pipeline outputs, we want to apply find-first so
-                # that we take only the "best" version from the front of the
-                # collection chain.  For calibration dataset types, there will
-                # be multiple versions associated with different certification
-                # timespans, and we need to fetch all of them.
-                find_first = not dt.isCalibration()
-                await tg.start(
-                    self._export_single_dataset_type, context, dt, resolved_collections, find_first
-                )
+        async with ProvenanceFinder(self._butler_pool, provenance_dataset_type) as provenance_finder:
+            await provenance_finder.add_collections([c.name for c in resolved_collections])
+            context = _DatasetExportContext()
+            async with create_task_group() as tg:
+                for dt in resolved_dataset_types:
+                    # For most pipeline outputs, we want to apply find-first so
+                    # that we take only the "best" version from the front of the
+                    # collection chain.  For calibration dataset types, there will
+                    # be multiple versions associated with different certification
+                    # timespans, and we need to fetch all of them.
+                    find_first = not dt.isCalibration()
+                    await tg.start(
+                        self._export_single_dataset_type, context, dt, resolved_collections, find_first
+                    )
 
-        output_collections = list(resolved_collections)
-        extra_run_collections = context.run_collections_found - set([c.name for c in resolved_collections])
+            # We need to search the provenance datasets from all run
+            # collections used by any datasets found during the search.  This
+            # requires us to wait until the rest of the dataset searches have
+            # finished, and then use the complete list of collections including
+            # the "extra" run collections found during the search.  The run
+            # names for datasets only referenced through TAGGED or CALIBRATION
+            # collections would not have been found in the original collection
+            # lookup.
+            output_collections = list(resolved_collections)
+            original_collection_names = {c.name for c in resolved_collections}
+            extra_run_collections = context.run_collections_found - original_collection_names
+            await provenance_finder.add_collections(extra_run_collections)
+
+        # Pull in the collection information for any additional runs found
+        # during the dataset search or provenance search.
+        extra_run_collections.update(provenance_finder.get_runs_found() - original_collection_names)
         if extra_run_collections:
             output_collections.extend(
                 await self._butler_pool.run_with_butler(_resolve_collections, extra_run_collections)
             )
 
-        # We need to fetch the provenance datasets from all run collections
-        # used by any datasets found during the search.  This requires us to
-        # wait until the rest of the dataset searches have finished, and then
-        # use the complete list of collections including the "extra" run
-        # collections found during the search.
+        # Now that we have a complete list of all collections containing
+        # relevant provenance information, go ahead and export the provenance
+        # datasets.
         resolved_provenance_dataset_types = await self._butler_pool.run_with_butler(
-            _resolve_dataset_types, list(provenance_dataset_types)
+            _resolve_dataset_types, [provenance_dataset_type]
         )
         async with create_task_group() as tg:
             for dt in resolved_provenance_dataset_types:
