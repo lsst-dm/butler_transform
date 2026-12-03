@@ -45,7 +45,7 @@ async def export_data_release(
     butler_pool: ButlerPool,
     output_directory: Path,
     dataset_types: Iterable[str],
-    provenance_dataset_types: Iterable[str],
+    provenance_dataset_type: str,
     collections: Iterable[str],
 ) -> None:
     """Bulk export datasets and associated data in a format that can be used to
@@ -57,9 +57,10 @@ async def export_data_release(
         Destination directory for parquet files containing export data.
     dataset_types
         List of dataset type names that will be exported.
-    provenance_dataset_types
-        List of provenance dataset type names (e.g. "run_provenance") that will
-        be exported.
+    provenance_dataset_type
+        Provenance dataset type name (e.g. "run_provenance").  These datasets
+        will be included in the export and used to recursively find additional
+        runs containing relevant provenance information.
     collections
         List of collections that datasets will be exported from.
     """
@@ -80,7 +81,7 @@ async def export_data_release(
 
             dataset_exporter = DatasetExporter(butler_pool, duckdb_pool, output_directory)
             dataset_export_task = tg.create_task(
-                dataset_exporter.export(dataset_types, provenance_dataset_types, collections)
+                dataset_exporter.export(dataset_types, provenance_dataset_type, collections)
             )
 
     dataset_export_result = dataset_export_task.result()
