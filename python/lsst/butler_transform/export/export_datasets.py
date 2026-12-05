@@ -83,6 +83,7 @@ class DatasetExporter:
         dataset_types: Iterable[str],
         provenance_dataset_type: str,
         collections: Iterable[str],
+        additional_provenance_dataset_types: Iterable[str] = (),
     ) -> DatasetExportResult:
         """Export Butler dataset metadata.
 
@@ -93,10 +94,15 @@ class DatasetExporter:
         provenance_dataset_types
             Names of Butler provenance dataset type (usually "run_provenance"),
             which will be exported from all run collections found during the
-            dataset search.
+            dataset search. These datasets will be scanned to recursively
+            find intermediate run collections containing provenance information
+            relevant to the exported dataset types.
         collections
             Names of Butler collections that will be searched for datasets to
             export.
+        additional_provenance_dataset_types, optional
+            Dataset types that will be exported from the full set of runs
+            found by the provenance scan.
 
         Returns
         -------
@@ -153,7 +159,7 @@ class DatasetExporter:
         # relevant provenance information, go ahead and export the provenance
         # datasets.
         resolved_provenance_dataset_types = await self._butler_pool.run_with_butler(
-            _resolve_dataset_types, [provenance_dataset_type]
+            _resolve_dataset_types, [provenance_dataset_type, *additional_provenance_dataset_types]
         )
         async with create_task_group() as tg:
             for dt in resolved_provenance_dataset_types:
@@ -161,9 +167,14 @@ class DatasetExporter:
                     self._export_single_dataset_type,
                     context,
                     dt,
-                    output_collections,
-                    # Don't use find-first -- provenance dataset types generally have empty data IDs,
-                    # and we need all of them.
+                    # Only search run collections -- provenance datasets are
+                    # associated with run collections.  We have the full list
+                    # of run collections relevant to exported datasets now, and
+                    # we don't want to expand it based on the runs of any
+                    # provenance datasets that might be in tagged collections.
+                    [c for c in output_collections if c.type == CollectionType.RUN],
+                    # Don't use find-first -- provenance dataset types
+                    # generally have empty data IDs, and we need all of them.
                     False,
                 )
 
