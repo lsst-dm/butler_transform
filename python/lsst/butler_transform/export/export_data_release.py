@@ -47,6 +47,7 @@ async def export_data_release(
     dataset_types: Iterable[str],
     provenance_dataset_type: str,
     collections: Iterable[str],
+    additional_provenance_dataset_types: Iterable[str] = (),
 ) -> None:
     """Bulk export datasets and associated data in a format that can be used to
     bulk load another Butler database for an end-user-facing data release.
@@ -63,6 +64,9 @@ async def export_data_release(
         runs containing relevant provenance information.
     collections
         List of collections that datasets will be exported from.
+    additional_provenance_dataset_types, optional
+        Dataset types that will be exported from the full set of runs
+        found by the provenance scan.
     """
 
     Path(output_directory).mkdir(exist_ok=True)
@@ -81,7 +85,12 @@ async def export_data_release(
 
             dataset_exporter = DatasetExporter(butler_pool, duckdb_pool, output_directory)
             dataset_export_task = tg.create_task(
-                dataset_exporter.export(dataset_types, provenance_dataset_type, collections)
+                dataset_exporter.export(
+                    dataset_types,
+                    provenance_dataset_type,
+                    collections,
+                    additional_provenance_dataset_types=additional_provenance_dataset_types,
+                )
             )
 
     dataset_export_result = dataset_export_task.result()
