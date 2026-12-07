@@ -200,7 +200,7 @@ class DatasetExporter:
                 if (c.type == CollectionType.CALIBRATION or c.type == CollectionType.TAGGED)
             ]
 
-            manifest = context.add_manifest(dataset_type)
+            manifest = context.generate_manifest(dataset_type)
             dataset_parquet_path = self._output_directory.joinpath(manifest.dataset_export_file)
             run_collections_found = await self._butler_pool.run_with_butler(
                 _export_datasets_sync,
@@ -209,6 +209,13 @@ class DatasetExporter:
                 search_collections,
                 dataset_parquet_path,
             )
+            if len(run_collections_found) == 0:
+                # If there are no datasets available, leave it out of the
+                # release to avoid cluttering the release with unnecessary
+                # dataset types.
+                dataset_parquet_path.unlink()
+                return
+            context.add_manifest(manifest)
             context.add_found_run_collections(run_collections_found)
 
             async with create_task_group() as tg:
@@ -280,7 +287,7 @@ class _DatasetExportContext:
         self.run_collections_found = set[str]()
         self.manifests = list[DatasetExportManifest]()
 
-    def add_manifest(self, dataset_type: DatasetType) -> DatasetExportManifest:
+    def generate_manifest(self, dataset_type: DatasetType) -> DatasetExportManifest:
         dataset_filename = f"{dataset_type.name}.datasets.parquet"
         datastore_filename = f"{dataset_type.name}.datastore.parquet"
         association_filename = f"{dataset_type.name}.association.parquet"
@@ -290,8 +297,10 @@ class _DatasetExportContext:
             datastore_export_file=datastore_filename,
             association_export_file=association_filename,
         )
-        self.manifests.append(manifest)
         return manifest
+
+    def add_manifest(self, manifest: DatasetExportManifest) -> None:
+        self.manifests.append(manifest)
 
     def add_found_run_collections(self, collection_names: Iterable[str]) -> None:
         """Add the list of run collections found during a dataset search to the accumulated list.
