@@ -9,6 +9,7 @@ dependencies = [
     "duckdb<2",
     "google-cloud-storage>=3.11.0",
     "lsst-daf-butler",
+    "lsst-pipe-base",
     "pyarrow",
     "psycopg[binary]",
     "rich>=15.0.0",
@@ -24,6 +25,7 @@ module-root = "python"
 
 [tool.uv.sources]
 lsst-daf-butler = { git = "https://github.com/lsst/daf_butler" }
+lsst-pipe-base = { git = "https://github.com/lsst/pipe_base" }
 
 [dependency-groups]
 dev = [
