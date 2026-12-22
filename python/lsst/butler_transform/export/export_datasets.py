@@ -83,6 +83,7 @@ class DatasetExporter:
         dataset_types: Iterable[str],
         provenance_dataset_type: str,
         collections: Iterable[str],
+        additional_provenance_dataset_types: Iterable[str] = (),
     ) -> DatasetExportResult:
         """Export Butler dataset metadata.
 
@@ -93,10 +94,15 @@ class DatasetExporter:
         provenance_dataset_types
             Names of Butler provenance dataset type (usually "run_provenance"),
             which will be exported from all run collections found during the
-            dataset search.
+            dataset search. These datasets will be scanned to recursively
+            find intermediate run collections containing provenance information
+            relevant to the exported dataset types.
         collections
             Names of Butler collections that will be searched for datasets to
             export.
+        additional_provenance_dataset_types, optional
+            Dataset types that will be exported from the full set of runs
+            found by the provenance scan.
 
         Returns
         -------
@@ -153,7 +159,7 @@ class DatasetExporter:
         # relevant provenance information, go ahead and export the provenance
         # datasets.
         resolved_provenance_dataset_types = await self._butler_pool.run_with_butler(
-            _resolve_dataset_types, [provenance_dataset_type]
+            _resolve_dataset_types, [provenance_dataset_type, *additional_provenance_dataset_types]
         )
         async with create_task_group() as tg:
             for dt in resolved_provenance_dataset_types:
@@ -161,9 +167,14 @@ class DatasetExporter:
                     self._export_single_dataset_type,
                     context,
                     dt,
-                    output_collections,
-                    # Don't use find-first -- provenance dataset types generally have empty data IDs,
-                    # and we need all of them.
+                    # Only search run collections -- provenance datasets are
+                    # associated with run collections.  We have the full list
+                    # of run collections relevant to exported datasets now, and
+                    # we don't want to expand it based on the runs of any
+                    # provenance datasets that might be in tagged collections.
+                    [c for c in output_collections if c.type == CollectionType.RUN],
+                    # Don't use find-first -- provenance dataset types
+                    # generally have empty data IDs, and we need all of them.
                     False,
                 )
 
@@ -189,7 +200,7 @@ class DatasetExporter:
                 if (c.type == CollectionType.CALIBRATION or c.type == CollectionType.TAGGED)
             ]
 
-            manifest = context.add_manifest(dataset_type)
+            manifest = context.generate_manifest(dataset_type)
             dataset_parquet_path = self._output_directory.joinpath(manifest.dataset_export_file)
             run_collections_found = await self._butler_pool.run_with_butler(
                 _export_datasets_sync,
@@ -198,6 +209,13 @@ class DatasetExporter:
                 search_collections,
                 dataset_parquet_path,
             )
+            if len(run_collections_found) == 0:
+                # If there are no datasets available, leave it out of the
+                # release to avoid cluttering the release with unnecessary
+                # dataset types.
+                dataset_parquet_path.unlink()
+                return
+            context.add_manifest(manifest)
             context.add_found_run_collections(run_collections_found)
 
             async with create_task_group() as tg:
@@ -269,7 +287,7 @@ class _DatasetExportContext:
         self.run_collections_found = set[str]()
         self.manifests = list[DatasetExportManifest]()
 
-    def add_manifest(self, dataset_type: DatasetType) -> DatasetExportManifest:
+    def generate_manifest(self, dataset_type: DatasetType) -> DatasetExportManifest:
         dataset_filename = f"{dataset_type.name}.datasets.parquet"
         datastore_filename = f"{dataset_type.name}.datastore.parquet"
         association_filename = f"{dataset_type.name}.association.parquet"
@@ -279,8 +297,10 @@ class _DatasetExportContext:
             datastore_export_file=datastore_filename,
             association_export_file=association_filename,
         )
-        self.manifests.append(manifest)
         return manifest
+
+    def add_manifest(self, manifest: DatasetExportManifest) -> None:
+        self.manifests.append(manifest)
 
     def add_found_run_collections(self, collection_names: Iterable[str]) -> None:
         """Add the list of run collections found during a dataset search to the accumulated list.

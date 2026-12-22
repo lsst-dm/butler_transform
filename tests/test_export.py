@@ -37,7 +37,14 @@ from pyarrow.parquet import read_table
 from lsst.butler_transform.export.export_data_release import export_data_release
 from lsst.butler_transform.importer.import_data_release import DataReleaseImportInfo, import_data_release
 from lsst.butler_transform.utils.butler_process_pool import ButlerProcessPool
-from lsst.daf.butler import Butler, CollectionType, DatasetAssociation, DatasetType, Timespan
+from lsst.daf.butler import (
+    Butler,
+    CollectionType,
+    DatasetAssociation,
+    DatasetType,
+    MissingDatasetTypeError,
+    Timespan,
+)
 
 
 class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
@@ -101,6 +108,14 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
         prov_step5_attempt2 = ingest_provenance_file(
             butler, "step5-attempt2.qg", "HSC/runs/RC2/step5-attempt2"
         )
+        # Config datasets are exported from every run found, including runs
+        # only reachable via provenance.  "calibrate_config" matches the
+        # pattern but has no datasets, so it should be left out entirely.
+        isr_config = DatasetType("isr_config", butler.dimensions.empty, "int")
+        butler.registry.registerDatasetType(isr_config)
+        butler.registry.registerDatasetType(DatasetType("calibrate_config", butler.dimensions.empty, "int"))
+        config1 = butler.put(100, isr_config)
+        config2 = butler.put(200, isr_config, run="HSC/runs/RC2/step2a")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir_path = Path(tmpdir)
@@ -114,6 +129,7 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
                     ["dt1", "d*2", "dt3", "dt4"],
                     "run_provenance",
                     ["top_level_chain"],
+                    additional_provenance_dataset_types=["*_config"],
                 )
 
             dt1_datasets = read_table(tmpdir_path.joinpath("dt1.datasets.parquet")).to_pylist()
@@ -135,8 +151,16 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dt2_datasets[0]["instrument"], "LSSTCam")
             self.assertEqual(dt2_datasets[0]["detector"], 10)
 
-            dt3_datasets = read_table(tmpdir_path.joinpath("dt3.datasets.parquet")).to_pylist()
-            self.assertEqual(len(dt3_datasets), 0)
+            # Dataset types with no datasets are omitted from the export.
+            for empty_dataset_type in ["dt3", "calibrate_config"]:
+                for suffix in ["datasets", "datastore", "association"]:
+                    self.assertFalse(tmpdir_path.joinpath(f"{empty_dataset_type}.{suffix}.parquet").exists())
+
+            config_datasets = read_table(tmpdir_path.joinpath("isr_config.datasets.parquet")).to_pylist()
+            self.assertCountEqual(
+                [(row["run"], row["dataset_id"]) for row in config_datasets],
+                [("runs/abc", config1.id), ("HSC/runs/RC2/step2a", config2.id)],
+            )
 
             provenance_datasets = read_table(
                 tmpdir_path.joinpath("run_provenance.datasets.parquet")
@@ -187,9 +211,6 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(dt2_datastore[0]["component"])
             self.assertEqual(dt2_datastore[0]["file_size"], 1)
             self.assertIsNone(dt2_datastore[0]["checksum"])
-
-            dt3_datastore = read_table(tmpdir_path.joinpath("dt3.datastore.parquet")).to_pylist()
-            self.assertEqual(len(dt3_datastore), 0)
 
             # Check export of int and string values for dimension
             # records.
@@ -272,8 +293,6 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dt1_associations[0]["timespan"], Timespan(None, None))
             dt2_associations = read_table(tmpdir_path.joinpath("dt2.association.parquet")).to_pylist()
             self.assertEqual(dt2_associations, [])
-            dt3_associations = read_table(tmpdir_path.joinpath("dt3.association.parquet")).to_pylist()
-            self.assertEqual(dt3_associations, [])
             dt4_associations = read_table(tmpdir_path.joinpath("dt4.association.parquet")).to_pylist()
             dt4_associations.sort(key=lambda x: x["run"])
             self.assertEqual(len(dt4_associations), 2)
@@ -306,11 +325,14 @@ class TestDatasetExport(unittest.IsolatedAsyncioTestCase):
                     import_butler.collections.query_info("*", include_doc=True),
                 )
 
-                for dataset_type in ["dt1", "dt2", "dt3", "dt4"]:
+                for dataset_type in ["dt1", "dt2", "dt4", "isr_config"]:
                     self.assertEqual(
                         import_butler.get_dataset_type(dataset_type), butler.get_dataset_type(dataset_type)
                     )
-                for ref in [ref1, ref2, ref3]:
+                for dataset_type in ["dt3", "calibrate_config"]:
+                    with self.assertRaises(MissingDatasetTypeError):
+                        import_butler.get_dataset_type(dataset_type)
+                for ref in [ref1, ref2, ref3, config1, config2]:
                     self.assertEqual(import_butler.get_dataset(ref.id), ref)
 
                 # Check import of tag and calibration collections.

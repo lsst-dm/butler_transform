@@ -92,6 +92,7 @@ DATASET_TYPES = (
 )
 
 PROVENANCE_DATASET_TYPE = "run_provenance"
+ADDITIONAL_PROVENANCE_DATASET_TYPES = ("*_config",)
 
 TOP_LEVEL_COLLECTION = "LSSTCam/runs/DRP/DP2"
 
@@ -127,6 +128,7 @@ async def _export_dp2_async(repo: str, output_path: Path) -> Path:
             dataset_types=DATASET_TYPES,
             provenance_dataset_type=PROVENANCE_DATASET_TYPE,
             collections=[TOP_LEVEL_COLLECTION],
+            additional_provenance_dataset_types=ADDITIONAL_PROVENANCE_DATASET_TYPES,
         )
         return output_path
 
